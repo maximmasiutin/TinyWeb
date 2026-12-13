@@ -166,6 +166,11 @@ begin
   // Pinned actual behavior: the empty query parameter is accepted.
   Check('QueryParam empty', IsQueryParamSafe(''));
   Check('QueryParam leading hyphen', not IsQueryParamSafe('-x'));
+  Check('QueryParam leading slash', not IsQueryParamSafe('/help'));
+  Check('QueryParam leading double slash', not IsQueryParamSafe('//X'));
+  Check('QueryParam leading backslash', not IsQueryParamSafe('\dir'));
+  Check('QueryParam leading UNC', not IsQueryParamSafe('\\host\share'));
+  Check('QueryParam inner slash', IsQueryParamSafe('a/b\c'));
   Check('QueryParam space', not IsQueryParamSafe('a b'));
   Check('QueryParam metachar', not IsQueryParamSafe('a&b'));
   Check('QueryParam path chars', IsQueryParamSafe('C:/dir\file.txt'));

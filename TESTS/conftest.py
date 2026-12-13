@@ -22,6 +22,7 @@ import pytest
 import build_fixtures as bf
 
 WINE = os.environ.get("TINYWEB_WINE") == "1"
+ISINDEX_CMDLINE = os.environ.get("TINYWEB_ISINDEX_CMDLINE") == "1"
 
 STATIC_INDEX = "tinyweb-static-index\n"
 STATIC_PAGE = "tinyweb-static-page\n"
@@ -191,8 +192,21 @@ def _start_server(exe, webroot, logdir, caps):
     raise StartupError(_diagnostics(cmd, proc, logdir, reason))
 
 
-@pytest.fixture(scope="session")
-def server_exe():
+@pytest.fixture
+def isindex_cmdline():
+    if not ISINDEX_CMDLINE:
+        pytest.skip("needs a server built with CGI_ISINDEX_CMDLINE "
+                    "and TINYWEB_ISINDEX_CMDLINE=1")
+
+
+@pytest.fixture
+def isindex_environment_only():
+    if ISINDEX_CMDLINE:
+        pytest.skip("the server is built with CGI_ISINDEX_CMDLINE")
+
+
+@pytest.fixture(scope="session", name="server_exe")
+def _server_exe():
     exe = Path(os.environ.get("TINYWEB_EXE", bf.REPO / "SRC" / "Tiny.exe"))
     if not exe.is_file():
         pytest.exit(
@@ -201,8 +215,8 @@ def server_exe():
     return exe
 
 
-@pytest.fixture(scope="session")
-def fixture_caps():
+@pytest.fixture(scope="session", name="fixture_caps")
+def _fixture_caps():
     """Build the CGI fixtures once per session; every server shares them."""
     caps = {"gcc": False, "login": False}
     if WINE:
