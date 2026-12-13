@@ -97,6 +97,27 @@ begin
   CheckStr('EscapeForLog mixed', EscapeForLog('a'#10'b'), 'a#0Ab');
 end;
 
+procedure TestHtmlEscaping;
+begin
+  CheckStr('HtmlEscape empty', HtmlEscape(''), '');
+  CheckStr('HtmlEscape plain', HtmlEscape('500 Internal Server Error'),
+    '500 Internal Server Error');
+  CheckStr('HtmlEscape ampersand', HtmlEscape('&'), '&amp;');
+  CheckStr('HtmlEscape less-than', HtmlEscape('<'), '&lt;');
+  CheckStr('HtmlEscape greater-than', HtmlEscape('>'), '&gt;');
+  CheckStr('HtmlEscape double quote', HtmlEscape('"'), '&quot;');
+  CheckStr('HtmlEscape single quote', HtmlEscape(''''), '&#39;');
+  CheckStr('HtmlEscape script element', HtmlEscape('<script>alert(1)</script>'),
+    '&lt;script&gt;alert(1)&lt;/script&gt;');
+  CheckStr('HtmlEscape existing entity', HtmlEscape('&lt;'), '&amp;lt;');
+  CheckStr('HtmlEscape mixed', HtmlEscape('a<b>&"''c'),
+    'a&lt;b&gt;&amp;&quot;&#39;c');
+  CheckStr('HtmlEscape control and high bytes', HtmlEscape(#13#10#$E9#0'x'),
+    #13#10#$E9#0'x');
+  CheckInt('HtmlEscape long input',
+    Length(HtmlEscape(StringOfChar('<', 100000))), 400000);
+end;
+
 procedure TestHeaderParsing;
 var
   n, v: AnsiString;
@@ -300,6 +321,7 @@ end;
 begin
   TestFileTime;
   TestLogEscaping;
+  TestHtmlEscaping;
   TestHeaderParsing;
   TestCgiEscaping;
   TestLocation;

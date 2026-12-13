@@ -13,11 +13,15 @@ Copyright (C) 2000-2017 RITLABS S.R.L.
 Copyright (C) 1997-2000 RIT Research Labs
 
 ## Setup
+
 To set up the TinyWeb Server, just create a shortcut in the Startup menu with the following properties:
 
 ### Target
+
 `c:\www\bin\tiny.exe c:\www\root`
+
 ### Start In
+
 `c:\www\log`
 
 Here, `c:\www\bin\tiny.exe` is the path to TinyWeb executable, `c:\www\root` is the path to www home (root) directory, and `c:\www\log` is the directory for log files that TinyWeb keeps.
@@ -36,14 +40,18 @@ TinyWeb is not a windowed application, so there is no window with TinyWeb. It is
 
 ## Examples
 
-### Run TinyWeb on port 8000:
+### Run TinyWeb on Port 8000
+
 `c:\www\bin\tiny.exe c:\www\root 8000`
-### Run TinyWeb on port 8000 and address 212.56.194.250:
+
+### Run TinyWeb on Port 8000 and Address 212.56.194.250
+
 `c:\www\bin\tiny.exe c:\www\root 8000 212.56.194.250`
 
 ## Building CGI Executables with Docker
 
 The Docker container is provided to cross-compile CGI test programs from C source code into Windows executables without requiring MinGW installation on your Windows system. This is particularly useful for:
+
 - Testing CGI functionality without setting up a C compiler
 - Building Windows executables on Linux/Mac systems
 - Ensuring consistent build environments
@@ -54,11 +62,13 @@ The Docker container is provided to cross-compile CGI test programs from C sourc
 - **.dockerignore** - Excludes build artifacts, logs, and documentation from Docker context
 
 ### Build the Docker Image
+
 ```cmd
 docker build -t tinyweb-builder .
 ```
 
 ### Extract the Compiled Executable
+
 ```cmd
 docker create --name temp-builder tinyweb-builder
 docker cp temp-builder:/home/builder/app/login.exe ./login.exe
@@ -76,12 +86,14 @@ TinyWeb supports ISINDEX-style queries per [RFC 3875 Section 4.4](https://datatr
 ### Security
 
 CGI query parameters are protected by two layers:
+
 1. **Whitelist validation** (optional): Rejects parameters with unsafe characters
 2. **Apache-style escaping** (always active): Escapes shell metacharacters
 
 ### Configuration
 
 The `STRICT_CGI_PARAMS` define in `SRC/define.inc` controls whitelist validation:
+
 - **Enabled (default)**: Only allows `[A-Za-z0-9._-/\:]` in query parameters
 - **Disabled**: Allows all characters (escaped for safety)
 
@@ -92,6 +104,8 @@ To disable strict mode, comment out `{$DEFINE STRICT_CGI_PARAMS}` in `define.inc
 TinyWeb serves files from the www home (root) directory and runs CGI programs from its `cgi-bin` directory. A CGI program may also answer with a filesystem path in its `Location` header, a TinyWeb extension; TinyWeb then sends that file only when it lies inside the root directory and outside `cgi-bin`. For every static file it sends, TinyWeb checks the final path of the opened file, after junctions and symbolic links are resolved.
 
 Anyone who can create, replace or link files under the root directory is trusted. That includes the accounts with write access to it, upload handlers and CGI programs that write files there, and the tools that deploy or synchronize the site. TinyWeb does not defend against such a writer: a hard link inside the root to a file elsewhere is served, and a file replaced while a request is being handled may be the one sent. A deployment in which untrusted users can create files under the root directory is outside this model; keep upload directories outside the root.
+
+What a CGI program writes to its standard error is diagnostic output for the administrator. TinyWeb writes the first 8192 bytes of it per request to `error_log`, with control bytes escaped, and never sends it to the client; a build without `LOGGING` discards it. The text of every error page TinyWeb generates is HTML-escaped.
 
 ## Security Vulnerabilities Fixed
 
