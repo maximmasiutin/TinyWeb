@@ -62,6 +62,7 @@ function FileTimeToStr(AT: DWORD): AnsiString;
 function StrToFileTime(AStr: AnsiString): DWORD;
 function StripCRLF(const s: AnsiString): AnsiString;
 function EscapeForLog(const s: AnsiString): AnsiString;
+function HtmlEscape(const s: AnsiString): AnsiString;
 function IsHeaderTChar(c: AnsiChar): Boolean;
 function IsHexChar(c: AnsiChar): Boolean;
 function HexNibble(c: AnsiChar): Integer;
@@ -112,6 +113,8 @@ const
   // Slowloris / Thread Exhaustion DoS Prevention
   CMaxConnections = 512;        // Max concurrent connections
   CConnectionTimeoutSecs = 30;  // Max 30 seconds wait for HTTP request
+
+  CMaxCgiStdErrSize = 8192;
 
   // Buffer size for FindExecutable API result path.
   // Windows supports long paths beyond MAX_PATH (260), so we use 1000.
@@ -870,7 +873,8 @@ begin
     if (not ReadFile(HPipe, ss[1], 250, j, nil)) or (j = 0) then
       Break;
     ss[0] := AnsiChar(j);
-    s := s + ss;
+    if Length(s) < CMaxCgiStdErrSize then
+      s := s + Copy(ss, 1, CMaxCgiStdErrSize - Length(s));
   until False;
 end;
 
@@ -950,6 +954,39 @@ begin
       Result[j + 1] := s[i];
       Inc(j);
     end;
+  end;
+end;
+
+function HtmlEscape(const s: AnsiString): AnsiString;
+
+  function Entity(c: AnsiChar): ShortString;
+  begin
+    case c of
+      '&': Result := '&amp;';
+      '<': Result := '&lt;';
+      '>': Result := '&gt;';
+      '"': Result := '&quot;';
+      '''': Result := '&#39;';
+    else
+      Result := c;
+    end;
+  end;
+
+var
+  i, j, len, outLen: Integer;
+  e: ShortString;
+begin
+  len := Length(s);
+  outLen := 0;
+  for i := 1 to len do
+    Inc(outLen, Length(Entity(s[i])));
+  SetLength(Result, outLen);
+  j := 0;
+  for i := 1 to len do
+  begin
+    e := Entity(s[i]);
+    Move(e[1], Result[j + 1], Length(e));
+    Inc(j, Length(e));
   end;
 end;
 
@@ -1172,7 +1209,7 @@ end;
 
 function ExecuteScript(const AExecutable, APath, AScript, AQueryParam, AEnvStr,
   AStdInStr: AnsiString; Buffer: THTTPServerThreadBuffer; SelfThr: TThread;
-  var ErrorMsg: AnsiString): TEntityHeader;
+  var ErrorMsg, StdErrStr: AnsiString): TEntityHeader;
 var
   SI: TStartupInfoA;
   PI: TProcessInformation;
@@ -1324,7 +1361,7 @@ begin
   CloseHandle(se_w);
   WaitForSingleObject(PipeReadErrThread.Handle, INFINITE);
   PipeReadErrThread.Terminate;
-  ErrorMsg := PipeReadErrThread.s;
+  StdErrStr := PipeReadErrThread.s;
   FreeObject(PipeReadErrThread);
   CloseHandle(se_r);
 
@@ -2070,10 +2107,20 @@ var
   end;
 
   procedure Exec;
+  var
+    StdErrStr: AnsiString;
   begin
+    StdErrStr := '';
     ResponseEntityHeader := ExecuteScript(QuoteSpaced(s), sPath,
       QuoteSpaced(CgiFile), d.URIQueryParam, GetEnvStr(thr, d, PathInfo),
-      d.RequestEntityHeader.EntityBody, thr.Buffer, thr, d.ErrorMsg);
+      d.RequestEntityHeader.EntityBody, thr.Buffer, thr, d.ErrorMsg,
+      StdErrStr);
+{$IFDEF LOGGING}
+    if StdErrStr <> '' then
+      AddErrorLog('CGI script ' + EscapeForLog(CgiFile) + ' for ' +
+        EscapeForLog(thr.RemoteHost) + ' wrote to standard error: ' +
+        EscapeForLog(StdErrStr));
+{$ENDIF}
   end;
 
   function CgiFileOK: Boolean;
@@ -2125,7 +2172,12 @@ var
       begin
         if not FileExists(s) then
         begin
-          d.ErrorMsg := SysErrorMsg(GetLastError) + ' (' + s + ')';
+          d.ErrorMsg := SysErrorMsg(GetLastError);
+{$IFDEF LOGGING}
+          AddErrorLog('CGI script ' + EscapeForLog(CgiFile) + ' for ' +
+            EscapeForLog(thr.RemoteHost) + ' has no interpreter at ' +
+            EscapeForLog(s) + ', reason: ' + EscapeForLog(d.ErrorMsg));
+{$ENDIF}
         end
         else
         begin
@@ -2634,8 +2686,9 @@ begin
         if ResponseEntityHeader.ContentType = '' then
           ResponseEntityHeader.ContentType := 'text/html';
         if ResponseEntityHeader.EntityBody = '' then
-          ResponseEntityHeader.EntityBody := '<HTML>' + '<TITLE>' + s +
-            '</TITLE>' + '<BODY><H1>' + ErrorMsg + '</H1></BODY>' + '</HTML>';
+          ResponseEntityHeader.EntityBody := '<HTML>' + '<TITLE>' +
+            HtmlEscape(s) + '</TITLE>' + '<BODY><H1>' + HtmlEscape(ErrorMsg) +
+            '</H1></BODY>' + '</HTML>';
         ResponseEntityHeader.EntityLength :=
           Length(ResponseEntityHeader.EntityBody);
       end;

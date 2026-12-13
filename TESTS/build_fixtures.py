@@ -38,6 +38,7 @@ PASCAL_FIXTURES = [
     "dupclen.pas",
     "badclen.pas",
     "emptyclen.pas",
+    "stderrout.pas",
 ]
 
 C_FIXTURES = ["hello.c", "helloh.c"]
@@ -56,7 +57,7 @@ def find_gcc():
 
 def _run(cmd, cwd=None):
     proc = subprocess.run(
-        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
     )
     if proc.returncode != 0:
         raise RuntimeError(
