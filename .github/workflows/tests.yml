@@ -102,3 +102,21 @@ jobs:
       - name: Run the slow resource-limit tests
         run: |
           python -m pytest TESTS -v -m 'slow'
+
+      - name: Compile TinyWeb with CGI_ISINDEX_CMDLINE
+        working-directory: ${{ github.workspace }}/SRC
+        run: |
+          $out = Join-Path $Env:RUNNER_TEMP 'tinyweb-isindex'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($mode in @('-MDelphi', '-MObjFPC')) {
+            & "$Env:FPC" @('-B', $mode, '-dCGI_ISINDEX_CMDLINE', "-FE$out", 'Tiny.dpr')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          echo "TINYWEB_ISINDEX_EXE=$out\Tiny.exe" >> $env:GITHUB_ENV
+
+      - name: Run the test suite against the CGI_ISINDEX_CMDLINE build
+        env:
+          TINYWEB_ISINDEX_CMDLINE: '1'
+        run: |
+          $Env:TINYWEB_EXE = $Env:TINYWEB_ISINDEX_EXE
+          python -m pytest TESTS -v -m 'not slow'
