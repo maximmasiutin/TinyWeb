@@ -1141,7 +1141,7 @@ begin
   if Length(s) = 0 then Exit;
   // RFC 3875 Section 4.4: Search words MUST NOT begin with a hyphen
   // This prevents parameters from being interpreted as command-line switches
-  if s[1] = '-' then
+  if (s[1] = '-') or (s[1] = '/') or (s[1] = '\') then
   begin
     Result := False;
     Exit;
@@ -2378,7 +2378,10 @@ var
   d: THTTPData;
   AbortConnection, BadByte: Boolean;
   v, Actually: DWORD;
-  CQuestion, CEqual, CZero, CSemicolon: AnsiChar;
+  CQuestion, CSemicolon: AnsiChar;
+{$IFDEF CGI_ISINDEX_CMDLINE}
+  CEqual, CZero: AnsiChar;
+{$ENDIF}
 begin
 
 {$IFDEF BEHIND_TUNNEL}
@@ -2555,8 +2558,9 @@ begin
           begin
             URIQuery := CopyLeft(s, i + 1);
             DeleteLeft(s, i);
+{$IFDEF CGI_ISINDEX_CMDLINE}
             CEqual := '=';
-            if Pos(CEqual, URIQuery) = 0 then
+            if (Method <> 'POST') and (Pos(CEqual, URIQuery) = 0) then
             begin
               // ISINDEX-style query (no '=' sign) per RFC 3875 Section 4.4
               URIQueryParam := URIQuery;
@@ -2574,6 +2578,7 @@ begin
               end;
 {$ENDIF}
             end;
+{$ENDIF}
           end;
           CSemicolon := ';';
           i := Pos(CSemicolon, s);

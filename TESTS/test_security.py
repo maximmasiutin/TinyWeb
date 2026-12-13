@@ -77,19 +77,33 @@ def test_short_multibyte_path_served(server):
 
 # CVE pending (fixed 1.98/2.01): ISINDEX command-line injection.
 
+@pytest.mark.usefixtures("isindex_cmdline")
 def test_isindex_shell_metacharacter_rejected(server):
     status = server.raw_status(_req(b"/cgi-bin/envdump.exe?a%26calc.exe"))
     assert status == 400
 
 
+@pytest.mark.usefixtures("isindex_cmdline")
 def test_isindex_leading_hyphen_rejected(server):
     # v2.01: leading '-' would be read as a command-line switch (CWE-88).
     status = server.raw_status(_req(b"/cgi-bin/envdump.exe?-flag"))
     assert status == 400
 
 
+@pytest.mark.usefixtures("isindex_cmdline")
 def test_isindex_quote_rejected(server):
     status = server.raw_status(_req(b"/cgi-bin/envdump.exe?a%22b"))
+    assert status == 400
+
+
+@pytest.mark.usefixtures("isindex_cmdline")
+@pytest.mark.parametrize(
+    "query",
+    [b"/help", b"%2Fhelp", b"//X", b"/out:C:/x.txt", b"%5Cdir",
+     b"%5C%5Chost%5Cshare"],
+)
+def test_isindex_leading_slash_rejected(server, query):
+    status = server.raw_status(_req(b"/cgi-bin/envdump.exe?" + query))
     assert status == 400
 
 
@@ -140,7 +154,7 @@ def test_oversized_header_line_rejected(server):
 
 
 def test_server_survives_oversized_header(server):
-    status, headers, body = server.request("GET", "/index.html")
+    status, _, _ = server.request("GET", "/index.html")
     assert status == 200
 
 
@@ -227,7 +241,7 @@ def test_percent_encoded_crlf_in_header_value_rejected(server):
 
 
 def _assert_location_refused(env, target):
-    status, headers, body = env.request(
+    status, _, body = env.request(
         "GET", "/cgi-bin/loclocal.exe?target=" + target
     )
     assert body[:2] != b"MZ", "script executable disclosed, status %s" % status
@@ -244,7 +258,7 @@ def test_cgi_location_path_to_cgi_bin_file_refused(mixedcase_server):
 
 
 def test_cgi_location_path_to_static_file_served(mixedcase_server):
-    status, headers, body = mixedcase_server.request(
+    status, _, body = mixedcase_server.request(
         "GET", "/cgi-bin/loclocal.exe?target=page"
     )
     assert status == 200, status
@@ -289,5 +303,5 @@ def test_connection_timeout_cuts_off_trickling_client(server):
 
 
 def test_server_alive_after_security_tests(server):
-    status, headers, body = server.request("GET", "/index.html")
+    status, _, _ = server.request("GET", "/index.html")
     assert status == 200

@@ -81,11 +81,17 @@ To build other CGI examples from `CGITEST/` (e.g., `hello.c`), modify the `COPY`
 
 ## CGI Query Parameter Handling
 
-TinyWeb supports ISINDEX-style queries per [RFC 3875 Section 4.4](https://datatracker.ietf.org/doc/html/rfc3875#section-4.4). Query strings without `=` are passed as command-line arguments to CGI scripts.
+A query string always reaches a CGI program in the `QUERY_STRING` environment variable. TinyWeb puts it on the program's command line only when built with the `CGI_ISINDEX_CMDLINE` define, which is off by default.
+
+### ISINDEX Command Line
+
+[RFC 3875 Section 4.4](https://datatracker.ietf.org/doc/html/rfc3875#section-4.4) describes passing an ISINDEX-style query, one without `=`, to the script as a command-line argument. A build with `CGI_ISINDEX_CMDLINE` does this for `GET` and `HEAD` requests. Versions up to 2.07 did it in every build, and for `POST` requests too.
+
+The define is off by default because the client chooses the argument, and a program that parses its command line can read that argument as an option or as a file name. Enable it only for CGI programs written to take a client-chosen argument: add `{$DEFINE CGI_ISINDEX_CMDLINE}` to `SRC/define.inc`, or pass `-dCGI_ISINDEX_CMDLINE` to the compiler. A CGI program that read its ISINDEX query from the command line receives no argument from a default build and has to read `QUERY_STRING` instead.
 
 ### Security
 
-CGI query parameters are protected by two layers:
+In a build with `CGI_ISINDEX_CMDLINE`, the command-line argument is protected by two layers:
 
 1. **Whitelist validation** (optional): Rejects parameters with unsafe characters
 2. **Apache-style escaping** (always active): Escapes shell metacharacters
@@ -94,10 +100,12 @@ CGI query parameters are protected by two layers:
 
 The `STRICT_CGI_PARAMS` define in `SRC/define.inc` controls whitelist validation:
 
-- **Enabled (default)**: Only allows `[A-Za-z0-9._-/\:]` in query parameters
+- **Enabled (default)**: Only allows `[A-Za-z0-9._-/\:]` in query parameters, and refuses a parameter that begins with `-`, `/` or `\`, the characters that start a command-line option or a UNC path
 - **Disabled**: Allows all characters (escaped for safety)
 
 To disable strict mode, comment out `{$DEFINE STRICT_CGI_PARAMS}` in `define.inc`.
+
+Even in strict mode the argument is a word the client chose, such as `help` or `C:/dir/file.txt`; a CGI program run from a build with `CGI_ISINDEX_CMDLINE` must treat it as untrusted input.
 
 ## Security Model
 

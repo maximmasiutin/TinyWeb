@@ -32,6 +32,32 @@ def test_query_string_reaches_environment(server):
     assert b"ARGC=0" in body
 
 
+ISINDEX_QUERIES = [
+    "searchword", "abc_1.2:x", "/help", "%2Fhelp", "//X", "-x",
+    "%5C%5Chost%5Cshare", "a%26calc.exe", "a%22b",
+]
+
+
+@pytest.mark.usefixtures("isindex_environment_only")
+@pytest.mark.parametrize("query", ISINDEX_QUERIES)
+def test_isindex_query_is_no_argument_by_default(server, query):
+    status, _, body = server.request("GET", "/cgi-bin/envdump.exe?" + query)
+    assert status == 200, body
+    assert ("QUERY_STRING=" + query).encode("ascii") in body.splitlines()
+    assert b"ARGC=0" in body
+
+
+@pytest.mark.parametrize("query", ["searchword", "/help", "-x"])
+def test_post_query_is_never_an_argument(server, query):
+    status, _, body = server.request(
+        "POST", "/cgi-bin/envdump.exe?" + query, body=b""
+    )
+    assert status == 200, body
+    assert ("QUERY_STRING=" + query).encode("ascii") in body.splitlines()
+    assert b"ARGC=0" in body
+
+
+@pytest.mark.usefixtures("isindex_cmdline")
 def test_isindex_query_becomes_argument(server):
     # RFC 3875 Section 4.4: a query without '=' is passed as a command line.
     status, _, body = server.request("GET", "/cgi-bin/envdump.exe?searchword")
@@ -41,6 +67,7 @@ def test_isindex_query_becomes_argument(server):
     assert b"ARGV1=searchword" in body
 
 
+@pytest.mark.usefixtures("isindex_cmdline")
 def test_isindex_safe_characters_accepted(server):
     # The STRICT_CGI_PARAMS whitelist must keep legitimate ISINDEX
     # queries working: security hardening, not CGI breakage.
