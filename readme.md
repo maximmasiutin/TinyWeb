@@ -1,8 +1,8 @@
 # TinyWeb Server
 
-Version 2.07
+Version 2.08
 
-Released 12 October 2026
+Released 13 December 2026
 
 Written by Maxim Masiutin
 

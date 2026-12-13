@@ -219,6 +219,13 @@
         <li>Fixed GetEnvVariable returning environment values longer than 128 bytes with a trailing NUL character.</li>
         <li>Added unit test programs for the xBase routines and the SrvMain parsers, run in both compiler modes, and integration tests for each fix above; CI caches the FreePascal compiler with a pinned SHA-256.</li>
     </ul>
+    <h2>2.08 (13 December 2026)</h2>
+    <ul>
+        <li>This version fixes security vulnerabilities, and all users are advised to upgrade. One fix is in the error pages that the server generates (thanks to <a href="https://github.com/euriconicacio">Eurico Nicacio</a>); the other is in the handling of CGI query strings (thanks to <a href="https://github.com/RzuzvTu">RzuzvTu</a>).</li>
+        <li>Compatibility: text that a CGI program writes to standard error is now written to error_log, up to 8192 bytes per request, and no longer appears in the error page sent to the client.</li>
+        <li>Compatibility: a query string without an equals sign is no longer passed to a CGI program as command-line arguments (RFC 3875 Section 4.4); the program still receives it in QUERY_STRING. A build with the CGI_ISINDEX_CMDLINE define restores the command-line form for GET and HEAD requests; see readme.md.</li>
+        <li>Added unit and integration tests for both fixes; CI also builds and tests the CGI_ISINDEX_CMDLINE configuration.</li>
+    </ul>
 </body>
 
 </html>
