@@ -97,6 +97,7 @@ type
     function Read(var B; Size: DWORD): DWORD;
     function Write(const B; Size: DWORD): DWORD;
     function WriteStr(const S: AnsiString): DWORD;
+    function WaitReadable(TimeoutMs: DWORD): Boolean; virtual;
 
     function _Write(const B; Size: DWORD): DWORD; virtual;
     function _Read(var B; Size: DWORD): DWORD; virtual;
@@ -2914,6 +2915,21 @@ function TSocket.Read(var B; Size: DWORD): DWORD;
 begin
   Result := _Read(B, Size);
   Dead := 0;
+end;
+
+// Waits until a read would not block. True: data, a close or an error is
+// pending, and the read that follows reports which. False: TimeoutMs
+// passed with nothing to read.
+function TSocket.WaitReadable(TimeoutMs: DWORD): Boolean;
+var
+  FDs: TFDSet;
+  TV: TTimeVal;
+begin
+  FDs.fd_count := 1;
+  FDs.fd_array[0] := Handle;
+  TV.tv_sec := TimeoutMs div 1000;
+  TV.tv_usec := (TimeoutMs mod 1000) * 1000;
+  Result := select(0, @FDs, nil, nil, @TV) <> 0;
 end;
 
 function TSocket.Write(const B; Size: DWORD): DWORD;

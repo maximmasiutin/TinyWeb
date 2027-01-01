@@ -2378,6 +2378,8 @@ var
   d: THTTPData;
   AbortConnection, BadByte: Boolean;
   v, Actually: DWORD;
+  ReqStart, Elapsed: DWORD;
+  FirstRequest, GotRequestBytes, IdleClose: Boolean;
   CQuestion, CSemicolon: AnsiChar;
 {$IFDEF CGI_ISINDEX_CMDLINE}
   CEqual, CZero: AnsiChar;
@@ -2394,11 +2396,17 @@ begin
   RemoteAddr := AddrInet(Socket.FAddr);
   RemoteHost := GetHostNameByAddr(Socket.FAddr);
 
-  // Slowloris protection: record the time when the connection was accepted
-  v := uGetSystemTime;
+  FirstRequest := True;
 
   repeat
     AbortConnection := False;
+    // Slowloris protection: each request has its own clock, started when
+    // the server begins to wait for it. One clock for the whole connection
+    // answered 408 as soon as the server began to wait for a request on a
+    // persistent connection older than the limit.
+    ReqStart := GetTickCount;
+    GotRequestBytes := False;
+    IdleClose := False;
     d := THTTPData.Create;
     d.StatusCode := 400;
     d.ReportError := True;
@@ -2409,16 +2417,26 @@ begin
     with d do
       repeat
 
-        // Slowloris protection: enforce timeout for receiving the request
-        if (uGetSystemTime - v) > CConnectionTimeoutSecs then
+        // Slowloris protection: the whole request must arrive within
+        // CConnectionTimeoutSecs. The wait for the next bytes is bounded
+        // by the time left, so the limit also ends a connection whose
+        // client sends nothing; a check made only between blocking reads
+        // never ran for such a client (GHSA-xw7w-f9v5-8xw7).
+        Elapsed := GetTickCount - ReqStart;
+        if (Elapsed >= CConnectionTimeoutSecs * 1000) or
+          not Socket.WaitReadable(CConnectionTimeoutSecs * 1000 - Elapsed) then
         begin
-          StatusCode := 408; // Request Timeout
+          if FirstRequest or GotRequestBytes then
+            StatusCode := 408 // Request Timeout
+          else
+            IdleClose := True;
           Break;
         end;
 
         j := Socket.Read(Buffer, CHTTPServerThreadBufSize);
         if (j <= 0) or (Socket.Status <> 0) then
           Break;
+        GotRequestBytes := True;
 
         if not RequestCollector.Collect(Buffer, j) then
           Break;
@@ -2614,6 +2632,16 @@ begin
           Break;
         end;
       until False;
+
+    if IdleClose then
+    begin
+      // A persistent connection stayed idle after a complete response: no
+      // request is in progress, so the connection is closed without an
+      // answer (RFC 9112 Section 9.5).
+      FreeObject(d);
+      Break;
+    end;
+    FirstRequest := False;
 
     // Send a response
     with d do
