@@ -87,6 +87,15 @@ function WebRootOnDrive(const Root: AnsiString): Boolean;
 function _Adr2Int(const s: AnsiString): DWORD;
 function Adr2Int(const s: AnsiString): Integer;
 
+const
+  // Longest time a CGI script may run, in seconds: the default, and the
+  // largest value the TINYWEB_CGI_TIMEOUT environment variable may set.
+  CCgiTimeoutDefaultSecs = 300;
+  CCgiTimeoutMaxSecs = 86400;
+
+function ParseCgiTimeoutSecs(const S: AnsiString): DWORD;
+function MsLeft(StartTick, NowTick, TotalMs: DWORD): DWORD;
+
 implementation
 
 uses
@@ -115,6 +124,10 @@ const
   CConnectionTimeoutSecs = 30;  // Max 30 seconds wait for HTTP request
 
   CMaxCgiStdErrSize = 8192;
+
+  // Shortest time the pipe threads get to finish after a CGI script has
+  // exited on its own.
+  CCgiPipeGraceMs = 5000;
 
   // Buffer size for FindExecutable API result path.
   // Windows supports long paths beyond MAX_PATH (260), so we use 1000.
@@ -369,6 +382,10 @@ type
 var
   ContentTypes: TContentTypeColl;
   ParamStr1: AnsiString;
+
+  // Serializes the creation of CGI pipes and processes; see ExecuteScript.
+  CgiSpawnCS: TRTLCriticalSection;
+  CgiTimeoutMs: DWORD = CCgiTimeoutDefaultSecs * 1000;
 
 {$IFDEF LOGGING}
   FAccessLog, FAgentLog, FErrorLog, FRefererLog: AnsiString;
@@ -803,6 +820,10 @@ begin
   j := 0;
   if slen > 0 then
     WriteFile(HPipe, s[1], slen, j, nil);
+  // The script may read its input up to the end of the stream, so the
+  // write end is closed as soon as the body is written, not when the
+  // script exits.
+  CloseHandle(HPipe);
 end;
 
 function DoCollect(Collector: TCollector; EntityHeader: TEntityHeader;
@@ -875,24 +896,31 @@ begin
     ss[0] := AnsiChar(j);
     if Length(s) < CMaxCgiStdErrSize then
       s := s + Copy(ss, 1, CMaxCgiStdErrSize - Length(s));
-  until False;
+  until Terminated;
 end;
 
 procedure TPipeReadStdThread.Execute;
 var
   j: DWORD;
+  Discard: Boolean;
 begin
+  Discard := False;
   repeat
     j := 0;
     if (not ReadFile(HPipe, Buffer^, CHTTPServerThreadBufSize, j, nil)) or
       (j = 0) then
       Break;
-    Error := not DoCollect(Collector, EntityHeader, j, Buffer^);
-    if Error then
-      Break;
-    if (Collector.ContentLength > 0) and (Collector.GotEntityBody) then
-      Break;
-  until False;
+    // Output past a complete Content-Length body is read and dropped. If
+    // nobody read it, a script that writes more than it declared would
+    // block on a full pipe and never exit.
+    if not Discard then
+    begin
+      Error := not DoCollect(Collector, EntityHeader, j, Buffer^);
+      if Error then
+        Break;
+      Discard := (Collector.ContentLength > 0) and (Collector.GotEntityBody);
+    end;
+  until Terminated;
 end;
 
 function StripCRLF(const s: AnsiString): AnsiString;
@@ -1207,6 +1235,51 @@ begin
   end;
 end;
 
+// TINYWEB_CGI_TIMEOUT holds the time limit of one CGI script in seconds.
+// Anything that is not a whole number from 1 to CCgiTimeoutMaxSecs selects
+// the default.
+function ParseCgiTimeoutSecs(const S: AnsiString): DWORD;
+var
+  V: Integer;
+begin
+  V := 0;
+  if (S = '') or not _Val(S, V) or (V < 1) or (V > CCgiTimeoutMaxSecs) then
+    Result := CCgiTimeoutDefaultSecs
+  else
+    Result := V;
+end;
+
+// Milliseconds left of TotalMs counted from StartTick. The subtraction is
+// done in DWORD, so a wrap of the tick counter does not disturb it.
+function MsLeft(StartTick, NowTick, TotalMs: DWORD): DWORD;
+var
+  Elapsed: DWORD;
+begin
+  Elapsed := NowTick - StartTick;
+  if Elapsed >= TotalMs then
+    Result := 0
+  else
+    Result := TotalMs - Elapsed;
+end;
+
+function CancelSynchronousIo(hThread: THandle): BOOL; stdcall;
+  external 'kernel32.dll' name 'CancelSynchronousIo';
+
+// Waits for a pipe thread up to GraceMs. A thread still blocked after that
+// sits in ReadFile or WriteFile on a pipe whose other end is held open by
+// a process the script started, so its I/O is cancelled until it returns.
+// The thread is told to stop first: such a process may keep the pipe
+// flowing, and a cancelled read would otherwise be followed by another.
+procedure JoinPipeThread(T: TThread; GraceMs: DWORD);
+begin
+  if WaitForSingleObject(T.Handle, GraceMs) <> WAIT_TIMEOUT then
+    Exit;
+  T.Terminate;
+  repeat
+    CancelSynchronousIo(T.Handle);
+  until WaitForSingleObject(T.Handle, 50) <> WAIT_TIMEOUT;
+end;
+
 function ExecuteScript(const AExecutable, APath, AScript, AQueryParam, AEnvStr,
   AStdInStr: AnsiString; Buffer: THTTPServerThreadBuffer; SelfThr: TThread;
   var ErrorMsg, StdErrStr: AnsiString): TEntityHeader;
@@ -1214,7 +1287,9 @@ var
   SI: TStartupInfoA;
   PI: TProcessInformation;
   Security: TSecurityAttributes;
-  Actually: DWORD;
+  Waits: array[0..1] of THandle;
+  w, StartTick, JoinTick, Grace: DWORD;
+  Killed, TimedOut: Boolean;
   si_r, si_w, so_r, so_w, se_r, se_w: THandle;
   b: Boolean;
   Collector: TCollector;
@@ -1246,18 +1321,18 @@ begin
     bInheritHandle := True;
   end;
 
-  CreatePipe(si_r, si_w, @Security, 0);
-  CreatePipe(so_r, so_w, @Security, 0);
-  CreatePipe(se_r, se_w, @Security, 0);
+  si_r := 0;
+  si_w := 0;
+  so_r := 0;
+  so_w := 0;
+  se_r := 0;
+  se_w := 0;
 
   FillChar(PI, SizeOf(PI), 0);
 
   FillChar(SI, SizeOf(SI), 0);
   SI.CB := SizeOf(SI);
   SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
-  SI.hStdInput := si_r;
-  SI.hStdOutput := so_w;
-  SI.hStdError := se_w;
   SI.wShowWindow := SW_HIDE;
   if AExecutable = AScript then
     s := AExecutable
@@ -1267,16 +1342,28 @@ begin
   if AQueryParam <> '' then
     s := s + ' ' + EscapeShellParam(AQueryParam);
   s := DelSpaces(s);
-  if (s = '') or (AEnvStr = '') or (APath = '') then
+
+  // A child inherits every inheritable handle that exists at the moment it
+  // is created. The lock keeps the script ends of these pipes away from a
+  // script started by another thread, which would hold them open after
+  // this script has exited. The server ends are never inherited.
+  EnterCriticalSection(CgiSpawnCS);
+  b := (s <> '') and (AEnvStr <> '') and (APath <> '') and
+    CreatePipe(si_r, si_w, @Security, 0) and
+    CreatePipe(so_r, so_w, @Security, 0) and
+    CreatePipe(se_r, se_w, @Security, 0);
+  if b then
   begin
-    b := False;
-  end
-  else
-  begin
+    SetHandleInformation(si_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(so_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(se_r, HANDLE_FLAG_INHERIT, 0);
+    SI.hStdInput := si_r;
+    SI.hStdOutput := so_w;
+    SI.hStdError := se_w;
     b := CreateProcessA(nil, // pointer to name of executable module
       @(s[1]), // pointer to command line AnsiString
-      @Security, // pointer to process security attributes
-      @Security, // pointer to thread security attributes
+      nil, // pointer to process security attributes
+      nil, // pointer to thread security attributes
       True, // handle inheritance flag
       CREATE_SUSPENDED, // creation flags
       @(AEnvStr[1]), // pointer to new environment block
@@ -1285,6 +1372,11 @@ begin
       PI // pointer to PROCESS_INFORMATION
       );
   end;
+  if not b then
+    ErrorMsg := SysErrorMsg(GetLastError);
+  // The script has its own copies of these three ends.
+  CloseHandles([si_r, so_w, se_w]);
+  LeaveCriticalSection(CgiSpawnCS);
 
   if b then
   begin
@@ -1298,21 +1390,18 @@ begin
       b := False;
     end;
     { --$ENDIF }
-  end
-  else
-  begin
-    ErrorMsg := SysErrorMsg(GetLastError);
   end;
 
   if not b then
   begin
-    CloseHandles([si_r, si_w, so_r, so_w, se_r, se_w]);
+    CloseHandles([si_w, so_r, se_r]);
     Exit;
   end;
 
   if AStdInStr = '' then
   begin
     PipeWriteStdThread := nil;
+    CloseHandle(si_w);
   end
   else
   begin
@@ -1338,54 +1427,68 @@ begin
 
   SelfThr.Priority := tpLowest;
 
+  StartTick := GetTickCount;
   ResumeThread(PI.hThread);
-  WaitForSingleObject(PI.hProcess, INFINITE);
   CloseHandle(PI.hThread);
 
-  // Close StdIn
-  CloseHandle(si_r);
-  if PipeWriteStdThread = nil then
+  // The wait ends when the script exits, when its output is rejected, or
+  // when the time limit passes. A reader that met the end of the stream
+  // leaves the script the rest of its time. In every case but a plain
+  // exit the script is terminated.
+  Waits[0] := PI.hProcess;
+  Waits[1] := PipeReadStdThread.Handle;
+  w := WaitForMultipleObjects(2, @Waits, False, CgiTimeoutMs);
+  if (w = WAIT_OBJECT_0 + 1) and not PipeReadStdThread.Error then
+    w := WaitForSingleObject(PI.hProcess,
+      MsLeft(StartTick, GetTickCount, CgiTimeoutMs));
+  Killed := w <> WAIT_OBJECT_0;
+  TimedOut := w = WAIT_TIMEOUT;
+  if Killed then
   begin
-    CloseHandle(si_w);
-  end
-  else
+    TerminateProcess(PI.hProcess, 1);
+    WaitForSingleObject(PI.hProcess, CCgiPipeGraceMs);
+  end;
+  CloseHandle(PI.hProcess);
+
+  // A process the script started can hold the pipes open after the script
+  // is gone. The pipe threads get what is left of the time limit, and not
+  // less than CCgiPipeGraceMs, to meet the end of their streams; after a
+  // terminated script they get none.
+  Grace := 0;
+  if not Killed then
   begin
-    WaitForSingleObject(PipeWriteStdThread.Handle, INFINITE);
+    Grace := MsLeft(StartTick, GetTickCount, CgiTimeoutMs);
+    if Grace < CCgiPipeGraceMs then
+      Grace := CCgiPipeGraceMs;
+  end;
+  JoinTick := GetTickCount;
+
+  // StdIn: the writer thread closes its end itself
+  if PipeWriteStdThread <> nil then
+  begin
+    JoinPipeThread(PipeWriteStdThread, MsLeft(JoinTick, GetTickCount, Grace));
     PipeWriteStdThread.Terminate;
     FreeObject(PipeWriteStdThread);
-    CloseHandle(si_w);
   end;
 
   // Close StdErr
-
-  CloseHandle(se_w);
-  WaitForSingleObject(PipeReadErrThread.Handle, INFINITE);
+  JoinPipeThread(PipeReadErrThread, MsLeft(JoinTick, GetTickCount, Grace));
   PipeReadErrThread.Terminate;
   StdErrStr := PipeReadErrThread.s;
   FreeObject(PipeReadErrThread);
   CloseHandle(se_r);
 
   // Close StdOut
-  CloseHandle(so_w);
-  WaitForSingleObject(PipeReadStdThread.Handle, INFINITE);
+  JoinPipeThread(PipeReadStdThread, MsLeft(JoinTick, GetTickCount, Grace));
   PipeReadStdThread.Terminate;
   SelfThr.Priority := tpNormal;
-
-  while not PipeReadStdThread.Error do
-  begin
-    Actually := 0;
-    if (not ReadFile(so_r, Buffer, CHTTPServerThreadBufSize, Actually, nil)) or
-      (Actually = 0) then
-      Break;
-    PipeReadStdThread.Error := not DoCollect(Collector, EntityHeader,
-      Actually, Buffer);
-    if (Collector.ContentLength > 0) and (Collector.GotEntityBody) then
-      Break;
-  end;
   CloseHandle(so_r);
-  CloseHandle(PI.hProcess);
 
-  if PipeReadStdThread.Error or not Collector.GotEntityBody then
+  if TimedOut then
+    ErrorMsg := 'CGI script timed out'
+  else if PipeReadStdThread.Error then
+    ErrorMsg := 'CGI output rejected';
+  if Killed or PipeReadStdThread.Error or not Collector.GotEntityBody then
     FreeObject(Collector);
   FreeObject(PipeReadStdThread);
   if Collector = nil then
@@ -3489,6 +3592,10 @@ begin
   {$ENDIF}
 
   xBaseInit;
+
+  InitializeCriticalSection(CgiSpawnCS);
+  CgiTimeoutMs :=
+    ParseCgiTimeoutSecs(GetEnvVariable('TINYWEB_CGI_TIMEOUT')) * 1000;
 
   ExecutableCache := TExecutableCacheColl.Create;
   ExecutableCache.Enter;
