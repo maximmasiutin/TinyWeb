@@ -815,6 +815,30 @@ begin
     UnicodeStringToRawByteString('', 1252), '');
 end;
 
+procedure TestSendRate;
+var
+  Big: Int64;
+begin
+  // Inside the grace period no rate is too low.
+  Check('SendRateTooLow zero time', not SendRateTooLow(0, 0));
+  Check('SendRateTooLow in grace', not SendRateTooLow(CSendRateGraceMs - 1, 0));
+  Check('SendRateTooLow grace end, nothing sent', SendRateTooLow(CSendRateGraceMs, 0));
+  // Exactly the floor passes, one byte under it fails.
+  Check('SendRateTooLow at floor',
+    not SendRateTooLow(30000, 30 * CMinSendBytesPerSec));
+  Check('SendRateTooLow under floor',
+    SendRateTooLow(30000, 30 * CMinSendBytesPerSec - 1));
+  Check('SendRateTooLow at floor later',
+    not SendRateTooLow(60000, 60 * CMinSendBytesPerSec));
+  Check('SendRateTooLow under floor later',
+    SendRateTooLow(60001, 60 * CMinSendBytesPerSec));
+  // The products are 64-bit: no wrap at the ends of either range.
+  Check('SendRateTooLow longest time', SendRateTooLow($FFFFFFFF, 0));
+  Big := 5;
+  Big := Big * 1024 * 1024 * 1024;
+  Check('SendRateTooLow large count', not SendRateTooLow(40000, Big));
+end;
+
 var
   wsa: TWSAData;
 begin
@@ -837,6 +861,7 @@ begin
   TestFilesAndEnv;
   TestRegistryAndSys;
   TestWinsockAndUnicode;
+  TestSendRate;
 
   xBaseDone;
   WSACleanup;
