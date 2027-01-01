@@ -143,6 +143,14 @@ def test_slow_reader_above_the_floor_completes(server):
     assert time.monotonic() - start > 35
 
 
+# CI runs the slow tests in a second session with its own server, so the
+# check runs in both sessions, each time after the tests above.
+def test_server_alive_after_fast_slow_read_tests(server):
+    status, _, _ = server.request("GET", "/index.html")
+    assert status == 200
+
+
+@pytest.mark.slow
 def test_server_alive_after_slow_read_tests(server):
     status, _, _ = server.request("GET", "/index.html")
     assert status == 200
