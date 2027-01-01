@@ -270,10 +270,8 @@ def test_cgi_location_path_to_static_file_served(mixedcase_server):
 @pytest.mark.slow
 def test_connection_timeout_cuts_off_trickling_client(server):
     # CConnectionTimeoutSecs (30 s) applies to a client that keeps the
-    # request alive by trickling bytes, the actual Slowloris shape; the
-    # timeout is checked before each socket read, so it only fires while
-    # data keeps arriving. A completely silent connection is closed later
-    # by the 5-minute resetter thread and is not what this test measures.
+    # request alive by trickling bytes, the classic Slowloris shape. The
+    # silent shapes are covered by the tests that follow this one.
     start = time.monotonic()
     closed_at = None
     with socket.create_connection((server.host, server.port), timeout=5) as s:
@@ -300,6 +298,105 @@ def test_connection_timeout_cuts_off_trickling_client(server):
     # (30 s) and not from an immediate parser rejection of the partial
     # request; the upper bound keeps a hung server from passing.
     assert 25 < closed_at < 50, closed_at
+
+
+# GHSA-xw7w-f9v5-8xw7: the limit must also hold while the server waits in a
+# read, and must be counted per request, not per connection.
+
+# TinyWeb keeps a connection open only when the request asks for it.
+KEEPALIVE_GET = (
+    b"GET /index.html HTTP/1.1\r\nHost: t\r\nConnection: Keep-Alive\r\n\r\n"
+)
+
+def _read_response(s):
+    """Read one response with a Content-Length body from a kept-alive
+    socket; return (status, body)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = s.recv(4096)
+        assert chunk, "connection closed inside the response head: %r" % data
+        data += chunk
+    head, body = data.split(b"\r\n\r\n", 1)
+    lines = head.split(b"\r\n")
+    length = None
+    for line in lines[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value.strip())
+    assert length is not None, head
+    while len(body) < length:
+        chunk = s.recv(4096)
+        assert chunk, "connection closed inside the response body"
+        body += chunk
+    return int(lines[0].split()[1]), body
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "sent",
+    [
+        b"",
+        b"GET / HTTP/1.1\r\nHost: t\r\n",
+        b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\nabc",
+    ],
+    ids=["nothing", "partial-headers", "partial-body"],
+)
+def test_connection_timeout_cuts_off_silent_client(server, sent):
+    # A client that connects and never sends a byte, or sends part of a
+    # request and stops, got no answer until the resetter thread shut the
+    # socket down 5 to 6 minutes later.
+    start = time.monotonic()
+    with socket.create_connection((server.host, server.port), timeout=5) as s:
+        if sent:
+            s.sendall(sent)
+        s.settimeout(60)
+        try:
+            data = s.recv(4096)
+        except socket.timeout:
+            pytest.fail("server kept a silent connection for 60 s")
+        elapsed = time.monotonic() - start
+    assert data.split(b"\r\n", 1)[0].split()[1:2] == [b"408"], data[:80]
+    assert 25 < elapsed < 45, elapsed
+
+
+@pytest.mark.slow
+def test_connection_timeout_is_counted_per_request(server):
+    # Four requests 20 s apart on one connection: each arrives within the
+    # limit of the one before it, so none may be answered 408. With one
+    # clock per connection the server checked it only when it began to wait
+    # for a request, so the first wait begun past 30 s, the one for the
+    # fourth request, was answered 408 at once.
+    with socket.create_connection((server.host, server.port), timeout=5) as s:
+        s.settimeout(15)
+        for n in range(4):
+            if n:
+                time.sleep(20)
+            s.sendall(KEEPALIVE_GET)
+            status, body = _read_response(s)
+            assert status == 200, (n, status)
+            assert body.startswith(b"tinyweb-static-index"), (n, body)
+
+
+@pytest.mark.slow
+def test_idle_keepalive_connection_closed_without_response(server):
+    # Between requests the client owes nothing, so an idle persistent
+    # connection is closed after the limit with no 408 (RFC 9112 9.5).
+    with socket.create_connection((server.host, server.port), timeout=5) as s:
+        s.settimeout(15)
+        s.sendall(KEEPALIVE_GET)
+        status, _ = _read_response(s)
+        assert status == 200, status
+        start = time.monotonic()
+        s.settimeout(60)
+        try:
+            data = s.recv(4096)
+        except socket.timeout:
+            pytest.fail("server kept an idle connection for 60 s")
+        except ConnectionError:
+            data = b""
+        elapsed = time.monotonic() - start
+    assert data == b"", data[:80]
+    assert 25 < elapsed < 45, elapsed
 
 
 def test_server_alive_after_security_tests(server):
