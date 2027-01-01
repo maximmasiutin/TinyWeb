@@ -87,6 +87,10 @@ type
     Status: Integer;
     Registered: Boolean;
     Counted: Boolean;
+    // Send clock of the response in progress, see StartSendClock
+    SendClockOn: Boolean;
+    SendStart: DWORD;
+    SendBytes: Int64;
     procedure RegisterSelf;
     procedure DeregisterSelf;
 
@@ -100,6 +104,9 @@ type
 
     function _Write(const B; Size: DWORD): DWORD; virtual;
     function _Read(var B; Size: DWORD): DWORD; virtual;
+
+    function SetSendTimeout(TimeoutMs: DWORD): Boolean;
+    procedure StartSendClock;
 
   end;
 
@@ -536,6 +543,19 @@ const
   CServerProductName = 'TinyWeb';
   CServerName = CServerProductName + '/' + CServerVersion;
   CMB_FAILED = MB_APPLMODAL or MB_OK or MB_ICONSTOP;
+
+  // Limits on a client that reads a response slowly or not at all
+  // (GHSA-9c2f-h6pm-p76p). A single send may block for CSendTimeoutMs at
+  // most. A response that has been going out for CSendRateGraceMs or longer
+  // is cut off when its average since it began is below
+  // CMinSendBytesPerSec.
+  CSendTimeoutMs = 30000;
+  CSendRateGraceMs = 30000;
+  CMinSendBytesPerSec = 1024;
+
+// True when a response that began ElapsedMs ago and has handed BytesSent
+// bytes to the network is below the minimum average rate.
+function SendRateTooLow(ElapsedMs: DWORD; const BytesSent: Int64): Boolean;
 
 // Displays a modal failure dialog, but only when running on an interactive
 // desktop. Under a non-interactive session (Windows Service, Session 0,
@@ -2895,8 +2915,19 @@ begin
 end;
 
 destructor TSocket.Destroy;
+var
+  L: TLinger;
 begin
   DeregisterSelf;
+  if Status <> 0 then
+  begin
+    // The connection failed or was cut off for being too slow: reset it, so
+    // that response bytes the client never reads do not keep the closed
+    // socket alive in the TCP stack.
+    L.l_onoff := 1;
+    L.l_linger := 0;
+    setsockopt(Handle, SOL_SOCKET, SO_LINGER, @L, SizeOf(L));
+  end;
   CloseSocket(Handle);
   SocketsColl.Enter;
   if Counted then
@@ -2928,13 +2959,27 @@ begin
   Left := Size;
   while Left > 0 do
   begin
+    // The rate is checked before a send, not after it, so a response whose
+    // last bytes are already with the TCP stack is not reset.
+    if SendClockOn and SendRateTooLow(GetTickCount - SendStart, SendBytes) then
+    begin
+      Status := WSAETIMEDOUT;
+      Break;
+    end;
     WriteNow := MinD(Left, cWrite);
     Written := _Write(P^[I], WriteNow);
     Dead := 0;
     Inc(I, Written);
     Dec(Left, Written);
+    Inc(SendBytes, Written);
     if Written <> WriteNow then
+    begin
+      // A short send without an error leaves the response incomplete, so
+      // the connection must not be reused.
+      if Status = 0 then
+        Status := WSAETIMEDOUT;
       Break;
+    end;
   end;
   Result := I;
 end;
@@ -2976,6 +3021,31 @@ begin
   end
   else
     Result := I;
+end;
+
+// Bounds every later send on the socket: a send that cannot hand its bytes
+// to the TCP stack within TimeoutMs fails, and _Write records the error in
+// Status. False when the socket refuses the option, in which case a send
+// could block without limit.
+function TSocket.SetSendTimeout(TimeoutMs: DWORD): Boolean;
+begin
+  Result := setsockopt(Handle, SOL_SOCKET, SO_SNDTIMEO, @TimeoutMs,
+    SizeOf(TimeoutMs)) = 0;
+end;
+
+// Starts the clock of one response. From here on Write fails with
+// WSAETIMEDOUT in Status once SendRateTooLow holds.
+procedure TSocket.StartSendClock;
+begin
+  SendStart := GetTickCount;
+  SendBytes := 0;
+  SendClockOn := True;
+end;
+
+function SendRateTooLow(ElapsedMs: DWORD; const BytesSent: Int64): Boolean;
+begin
+  Result := (ElapsedMs >= CSendRateGraceMs) and
+    (BytesSent * 1000 < Int64(ElapsedMs) * CMinSendBytesPerSec);
 end;
 
 function Inet2addr(const S: AnsiString): DWORD;

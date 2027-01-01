@@ -2731,6 +2731,10 @@ begin
         ResponseResponseHeader.OutString +
         ResponseEntityHeader.OutString + #13#10;
 
+      // A client that stops reading, or reads too slowly, loses the
+      // connection instead of holding it (GHSA-9c2f-h6pm-p76p).
+      Socket.StartSendClock;
+
       if Method = 'HEAD' then
       begin
         // RFC 9110 Section 9.3.2, RFC 3875 Section 4.3.3: the GET header without
@@ -2762,7 +2766,8 @@ begin
         s := s + ResponseEntityHeader.EntityBody;
         Socket.WriteStr(s);
       end;
-      AbortConnection := AbortConnection or not KeepAliveInReply;
+      AbortConnection := AbortConnection or not KeepAliveInReply or
+        (Socket.Status <> 0);
     end;
     FreeObject(d);
   until AbortConnection
@@ -3381,7 +3386,7 @@ begin
     NewSocket.Handle := NewSocketHandle;
     NewSocket.FAddr := Addr.sin_addr.s_addr;
     NewSocket.FPort := Addr.sin_port;
-    if not NewSocket.Startup then
+    if not NewSocket.SetSendTimeout(CSendTimeoutMs) or not NewSocket.Startup then
       FreeObject(NewSocket)
     else
     begin
