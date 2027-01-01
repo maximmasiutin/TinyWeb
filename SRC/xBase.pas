@@ -540,7 +540,7 @@ var
   SocksCount: Integer;
 
 const
-  CServerVersion = '2.08';
+  CServerVersion = '2.09';
   CServerProductName = 'TinyWeb';
   CServerName = CServerProductName + '/' + CServerVersion;
   CMB_FAILED = MB_APPLMODAL or MB_OK or MB_ICONSTOP;
