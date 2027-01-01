@@ -1,8 +1,8 @@
 # TinyWeb Server
 
-Version 2.08
+Version 2.09
 
-Released 13 December 2026
+Released 1 January 2027
 
 Written by Maxim Masiutin
 
@@ -106,6 +106,10 @@ The `STRICT_CGI_PARAMS` define in `SRC/define.inc` controls whitelist validation
 To disable strict mode, comment out `{$DEFINE STRICT_CGI_PARAMS}` in `define.inc`.
 
 Even in strict mode the argument is a word the client chose, such as `help` or `C:/dir/file.txt`; a CGI program run from a build with `CGI_ISINDEX_CMDLINE` must treat it as untrusted input.
+
+## CGI Time Limit
+
+TinyWeb terminates a CGI program that runs longer than a time limit and answers the request with a 500 error page. The limit is 300 seconds by default. To change it, set the `TINYWEB_CGI_TIMEOUT` environment variable to a whole number of seconds from 1 to 86400 before starting TinyWeb; any other value selects the default. TinyWeb reads the variable once at startup.
 
 ## Security Model
 
