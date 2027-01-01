@@ -355,6 +355,13 @@ def test_connection_timeout_cuts_off_silent_client(server, sent):
         except socket.timeout:
             pytest.fail("server kept a silent connection for 60 s")
         elapsed = time.monotonic() - start
+        # One recv may return part of the status line; read to its end.
+        s.settimeout(10)
+        while data and b"\r\n" not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
     assert data.split(b"\r\n", 1)[0].split()[1:2] == [b"408"], data[:80]
     assert 25 < elapsed < 45, elapsed
 
