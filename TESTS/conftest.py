@@ -142,9 +142,14 @@ def _diagnostics(cmd, proc, logdir, reason):
     return "\n".join(out)
 
 
-def _start_server(exe, webroot, logdir, caps):
+def _start_server(exe, webroot, logdir, caps, extra_env=None):
     """Start Tiny.exe on webroot bound to 127.0.0.1; return a ServerEnv once
-    READY_FILE answers with this start's token, else raise StartupError."""
+    READY_FILE answers with this start's token, else raise StartupError.
+    extra_env adds variables to the server's environment."""
+    child_env = None
+    if extra_env:
+        child_env = dict(os.environ)
+        child_env.update(extra_env)
     logdir.mkdir(parents=True, exist_ok=True)
     token = "tinyweb-ready-" + secrets.token_hex(8)
     (webroot / READY_FILE).write_text(token)
@@ -158,6 +163,7 @@ def _start_server(exe, webroot, logdir, caps):
         proc = subprocess.Popen(
             cmd,
             cwd=logdir,
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=console,
             stderr=subprocess.STDOUT,
@@ -240,6 +246,24 @@ def server(server_exe, fixture_caps):
         env = _start_server(server_exe, webroot, bf.WORK / "logs", fixture_caps)
     except StartupError as e:
         pytest.exit(str(e))
+    try:
+        yield env
+    finally:
+        _stop(env.proc)
+
+
+@pytest.fixture(scope="module")
+def cgi_timeout_server(server_exe, fixture_caps):
+    """A second server whose CGI scripts get three seconds, with its own
+    webroot and log directory."""
+    base = bf.WORK / "CgiTimeout"
+    webroot = base / "webroot"
+    _assemble_webroot(webroot)
+    try:
+        env = _start_server(server_exe, webroot, base / "logs", fixture_caps,
+                            {"TINYWEB_CGI_TIMEOUT": "3"})
+    except StartupError as e:
+        pytest.fail(str(e), pytrace=False)
     try:
         yield env
     finally:

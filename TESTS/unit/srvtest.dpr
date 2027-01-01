@@ -323,6 +323,25 @@ begin
   Check('_Adr2Int needs the closing dot', _Adr2Int('1.2.3.4.') = DWORD($04030201));
 end;
 
+procedure TestCgiTimeout;
+begin
+  CheckInt('ParseCgiTimeoutSecs empty', ParseCgiTimeoutSecs(''), CCgiTimeoutDefaultSecs);
+  CheckInt('ParseCgiTimeoutSecs 3', ParseCgiTimeoutSecs('3'), 3);
+  CheckInt('ParseCgiTimeoutSecs 0', ParseCgiTimeoutSecs('0'), CCgiTimeoutDefaultSecs);
+  CheckInt('ParseCgiTimeoutSecs negative', ParseCgiTimeoutSecs('-5'), CCgiTimeoutDefaultSecs);
+  CheckInt('ParseCgiTimeoutSecs letters', ParseCgiTimeoutSecs('abc'), CCgiTimeoutDefaultSecs);
+  CheckInt('ParseCgiTimeoutSecs maximum', ParseCgiTimeoutSecs('86400'), CCgiTimeoutMaxSecs);
+  CheckInt('ParseCgiTimeoutSecs over maximum', ParseCgiTimeoutSecs('86401'), CCgiTimeoutDefaultSecs);
+  CheckInt('ParseCgiTimeoutSecs overflow', ParseCgiTimeoutSecs('99999999999'), CCgiTimeoutDefaultSecs);
+  CheckInt('ParseCgiTimeoutSecs trailing letter', ParseCgiTimeoutSecs('3x'), CCgiTimeoutDefaultSecs);
+  CheckInt('MsLeft nothing elapsed', MsLeft(0, 0, 1000), 1000);
+  CheckInt('MsLeft half elapsed', MsLeft(100, 600, 1000), 500);
+  CheckInt('MsLeft all elapsed', MsLeft(0, 1000, 1000), 0);
+  CheckInt('MsLeft past the end', MsLeft(0, 5000, 1000), 0);
+  CheckInt('MsLeft zero total', MsLeft(7, 7, 0), 0);
+  CheckInt('MsLeft tick counter wrap', MsLeft(DWORD($FFFFFF00), $100, 1000), 488);
+end;
+
 begin
   TestFileTime;
   TestLogEscaping;
@@ -333,6 +352,7 @@ begin
   TestPathSpelling;
   TestWebRoot;
   TestUrlAndAddr;
+  TestCgiTimeout;
 
   WriteLn(Checks, ' checks, ', Failures, ' failures');
   if Failures > 0 then

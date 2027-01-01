@@ -39,6 +39,11 @@ PASCAL_FIXTURES = [
     "badclen.pas",
     "emptyclen.pas",
     "stderrout.pas",
+    "stdineof.pas",
+    "overrun.pas",
+    "bigout.pas",
+    "hang.pas",
+    "orphan.pas",
 ]
 
 C_FIXTURES = ["hello.c", "helloh.c"]
